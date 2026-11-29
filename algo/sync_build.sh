@@ -8,7 +8,9 @@ RDIR=${NGN_REMOTE:-/home/i/ngn/algo}
 MODE="${1:-all}"
 
 FILES="voice_algo.h voice_algo.cpp aec_kf.hpp aec_kf.cpp bf.hpp bf.cpp fft_bf.hpp \
-       gtcrn.h gtcrn.cpp gtcrn_weights.c gtcrn_weights.h test_gtcrn.cpp Makefile"
+       gtcrn.h gtcrn.cpp gtcrn_weights.c gtcrn_weights.h test_gtcrn.cpp \
+       cofilite.h cofilite.cpp cofilite_weights_official.c cofilite_weights_official.h \
+       cofilite_weights_replica.c cofilite_weights_replica.h test_cofilite.cpp Makefile"
 
 echo "== 同步 -> $REMOTE:$RDIR"
 ssh "$REMOTE" "mkdir -p $RDIR"

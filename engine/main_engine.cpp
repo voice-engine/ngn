@@ -65,6 +65,7 @@
 #else
 #include <voice_algo.h>
 #include <gtcrn.h>
+#include <cofilite.h>
 #define VA_ALGO_DESC "libvoice_algo"
 #endif
 
@@ -99,7 +100,10 @@ struct Config {
     const char* shm_spk_path   = "/dev/shm/voice_spk";
     const char* dump_mix       = nullptr;          // --dump-mix：回采/混音结果（48k mono S16）落盘 wav
     int         stats_interval = 5;                // 秒；<=0 关闭
-    bool        ns             = false;            // --ns：BF 出口后接 GTCRN 降噪（+32ms 延迟）
+    bool        ns             = false;            // --ns：BF 出口后接降噪（+32ms 延迟）
+    const char* ns_model       = "gtcrn";          // --ns-model：gtcrn | cofilite（官方
+                                                   // DNS3 权重）| cofilite-replica（复刻
+                                                   // VB-Demand 权重）；均为 16k 逐帧流式
     // 位置k←通道ch 映射（DOA/BF 导向用）。自然序 {0,1,2,3}；本板实测 {0,3,2,1}
     // （analyze_geometry.py 三方法互验 2026-10-06）。--mic-order 0,3,2,1 覆盖。
     int         mic_order[kNChan] = {0, 1, 2, 3};
@@ -851,7 +855,8 @@ struct Algo {
     va_aec_ref* refsvc = nullptr;
     va_aec* aec[kNChan] = {};
     va_doa_bf* bf = nullptr;
-    va_gtcrn* ns = nullptr;   // --ns：BF 出口后置 GTCRN（16k，512 帧节拍 = 2 GTCRN 帧）
+    va_gtcrn* ns = nullptr;   // --ns：BF 出口后置 GTCRN（16k，512 帧节拍 = 2 帧）
+    va_cofilite* nsc = nullptr;   // --ns-model cofilite[-replica]：CoFi-Lite 降噪
     bool init() {
         refsvc = va_aec_ref_create(kRateEng);
         if (!refsvc) return false;
@@ -861,7 +866,20 @@ struct Algo {
         }
         bf = va_doa_bf_create(kNChan, kRateEng, "ula", kMicSpacing);
         if (!bf) return false;
-        if (g_cfg.ns) { ns = va_gtcrn_create(); if (!ns) return false; }
+        if (g_cfg.ns) {
+            if (!strcmp(g_cfg.ns_model, "cofilite")) {
+                nsc = va_cofilite_create(0);
+                if (!nsc) return false;
+                printf("[algo] ns = %s\n", va_cofilite_name(0));
+            } else if (!strcmp(g_cfg.ns_model, "cofilite-replica")) {
+                nsc = va_cofilite_create(1);
+                if (!nsc) return false;
+                printf("[algo] ns = %s\n", va_cofilite_name(1));
+            } else {
+                ns = va_gtcrn_create();
+                if (!ns) return false;
+            }
+        }
         return true;
     }
     void deinit() {
@@ -869,6 +887,7 @@ struct Algo {
         if (refsvc) va_aec_ref_destroy(refsvc);
         if (bf) va_doa_bf_destroy(bf);
         if (ns) va_gtcrn_destroy(ns);
+        if (nsc) va_cofilite_destroy(nsc);
     }
 };
 
@@ -1205,9 +1224,10 @@ static void* pipeline_thread(void* /*arg*/) {
                 fwrite(outm[c], sizeof(float), kBlock, aec_dump);
         va_doa_bf_process(g_algo.bf, bf_in, mono, kBlock);
         if (bf_dump) fwrite(mono, sizeof(float), kBlock, bf_dump);
-        if (g_algo.ns) {   // GTCRN 后置降噪（双缓冲；kBlock=512 = 2 个 GTCRN 帧）
+        if (g_algo.ns) {   // 后置降噪（双缓冲；kBlock=512 = 2 帧）
             float nsbuf[kBlock];
-            va_gtcrn_process(g_algo.ns, mono, nsbuf, kBlock);
+            if (g_algo.nsc) va_cofilite_process(g_algo.nsc, mono, nsbuf, kBlock);
+            else            va_gtcrn_process(g_algo.ns, mono, nsbuf, kBlock);
             memcpy(mono, nsbuf, sizeof(float) * kBlock);
             if (ns_dump) fwrite(mono, sizeof(float), kBlock, ns_dump);
         }
@@ -1586,7 +1606,10 @@ static void usage(const char* p) {
         "voice-engine (%s) — NanoPi Air 4-mic AC108 守护进程\n"
         "用法: %s [选项]\n"
         "  --simulate-capture <4ch16k.wav>  跳过硬件采集，从 WAV 循环、实时节奏读入\n"
-        "  --ns                              BF 出口后接 GTCRN 降噪（延迟 +32ms）\n"
+        "  --ns                              BF 出口后接降噪（延迟 +32ms）\n"
+        "  --ns-model <m>                    降噪模型：gtcrn（默认）| cofilite（官方\n"
+        "                                   DNS3 权重）| cofilite-replica（复刻 VB-Demand\n"
+        "                                   权重）；CoFi-Lite 83.1k 参数、延迟同 32ms\n"
         "  --capture-fs <16k|48k>           ADC 采样率（默认 16k：32k 线上流剥 tag 直出，无软件抽取；\n"
         "                                   48k 为旧路径：96k 线上流 → ÷3 抽取。配方分别用\n"
         "                                   ~/ac108/mic4-record16.sh cfg / mic4-record.sh）\n"
@@ -1632,6 +1655,15 @@ int main(int argc, char** argv) {
         }
         else if (!strcmp(argv[i], "--dump-mix")) g_cfg.dump_mix = next("--dump-mix");
         else if (!strcmp(argv[i], "--ns")) g_cfg.ns = true;
+        else if (!strcmp(argv[i], "--ns-model")) {
+            const char* v = next("--ns-model");
+            if (strcmp(v, "gtcrn") && strcmp(v, "cofilite") &&
+                strcmp(v, "cofilite-replica")) {
+                fprintf(stderr, "--ns-model 须为 gtcrn|cofilite|cofilite-replica\n");
+                return 1;
+            }
+            g_cfg.ns_model = v;
+        }
         else if (!strcmp(argv[i], "--mic-order")) {
             const char* v = next("--mic-order");
             int a = -1, b = -1, c = -1, d = -1;

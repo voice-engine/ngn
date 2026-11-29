@@ -49,6 +49,14 @@ void      va_gtcrn_destroy(va_gtcrn*);
 void      va_gtcrn_reset(va_gtcrn*);
 int       va_gtcrn_process(va_gtcrn*, const float* x, float* y, int n);
 
+// CoFi-Lite 降噪桩：out = x 直通（与真库 cofilite.h ABI 对齐）
+typedef struct va_cofilite va_cofilite;
+va_cofilite* va_cofilite_create(int variant);
+void      va_cofilite_destroy(va_cofilite*);
+void      va_cofilite_reset(va_cofilite*);
+const char* va_cofilite_name(int variant);
+int       va_cofilite_process(va_cofilite*, const float* x, float* y, int n);
+
 #ifdef __cplusplus
 }
 #endif

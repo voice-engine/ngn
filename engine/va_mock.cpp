@@ -85,4 +85,17 @@ int va_gtcrn_process(va_gtcrn*, const float* x, float* y, int n) {
     return n / 256;
 }
 
+struct va_cofilite { int dummy; };
+va_cofilite* va_cofilite_create(int) { return new va_cofilite(); }
+void va_cofilite_destroy(va_cofilite* g) { delete g; }
+void va_cofilite_reset(va_cofilite*) {}
+const char* va_cofilite_name(int v) {
+    return v == 0 ? "cofilite-official-dns3" : "cofilite-replica-vb";
+}
+int va_cofilite_process(va_cofilite*, const float* x, float* y, int n) {
+    if (!x || !y || n <= 0) return -1;
+    if (x != y) memcpy(y, x, (size_t)n * sizeof(float));
+    return n / 256;
+}
+
 } // extern "C"
